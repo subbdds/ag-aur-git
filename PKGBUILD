@@ -12,20 +12,20 @@ optdepends=(
 )
 provides=('aurguard')
 conflicts=('aurguard')
-source=('aurguard::git+https://github.com/subbdds/aurguard.git')
+source=('aurguard-src::git+https://github.com/subbdds/aurguard.git')
 sha256sums=('SKIP')
 
 pkgver() {
-  cd aurguard
+  cd aurguard-src
   printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {
-  cd aurguard
+  cd aurguard-src
   python -m build --wheel --no-isolation
 }
 
 package() {
-  cd aurguard
+  cd aurguard-src
   python -m installer --destdir="$pkgdir" dist/*.whl
 }
