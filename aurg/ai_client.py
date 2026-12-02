@@ -2,115 +2,119 @@ import json
 import urllib.parse
 import urllib.request
 
-from .config import AI_REQUEST_TIMEOUT_SECONDS, Config, GEMINI_ENDPOINT_BASE, USER_AGENT, VERDICT_ORDER
+from .config import (
+    AI_REQUEST_TIMEOUT_SECONDS,
+    DEEPSEEK_ENDPOINT,
+    DEEPSEEK_REQUEST_TIMEOUT_SECONDS,
+    GEMINI_ENDPOINT_BASE,
+    USER_AGENT,
+    VERDICT_ORDER,
+    Config,
+    provider_api_env_names,
+)
 from .models import BuildFile, Finding, PackageBuild, PackageScanResult, ScanResult
 from .prompts import BATCH_SYSTEM_PROMPT, SYSTEM_PROMPT, build_batch_user_prompt, build_user_prompt
 from .schemas import AI_RESPONSE_SCHEMA, BATCH_AI_RESPONSE_SCHEMA
 
 
 def scan_with_ai(files: list[BuildFile], config: Config, cache_key: str) -> ScanResult | None:
-    api_key = config.api_key
-    if not api_key:
+    if not config.api_key:
         if config.require_ai:
-            return api_failure_result(files, cache_key, "Google API key is required. Set GEMINI_API_KEY or GOOGLE_API_KEY in the environment or secrets file.")
+            return api_failure_result(files, cache_key, missing_api_key_message(config))
         return None
 
-    payload = build_gemini_payload(files)
-    data = json.dumps(payload).encode("utf-8")
-    quoted_model = urllib.parse.quote(config.model, safe="")
-    url = f"{GEMINI_ENDPOINT_BASE}/{quoted_model}:generateContent"
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-            "User-Agent": USER_AGENT,
-        },
-        method="POST",
-    )
-
     try:
-        with urllib.request.urlopen(request, timeout=AI_REQUEST_TIMEOUT_SECONDS) as response:
-            raw = response.read(1024 * 1024)
-    except OSError as exc:
-        return api_failure_result(files, cache_key, f"AI request failed: {exc}")
-
-    try:
-        api_response = json.loads(raw.decode("utf-8"))
-        output_text = extract_output_text(api_response)
-        parsed = json.loads(output_text)
+        parsed = request_ai(config, SYSTEM_PROMPT, build_user_prompt(files), AI_RESPONSE_SCHEMA)
         result = validate_ai_result(parsed, files, cache_key)
         result.debug.append("AI request completed")
         result.debug.append(f"AI findings returned={len(result.findings)}")
         return result
-    except (TypeError, ValueError, KeyError):
+    except OSError as exc:
+        return api_failure_result(files, cache_key, f"AI request failed: {exc}")
+    except (TypeError, ValueError, KeyError, IndexError):
         return api_failure_result(files, cache_key, "AI returned malformed output.")
 
 
 def scan_package_group_with_ai(packages: list[PackageBuild], config: Config) -> list[PackageScanResult] | None:
-    api_key = config.api_key
-    if not api_key:
+    if not config.api_key:
         if config.require_ai:
-            return [PackageScanResult(package.name, api_failure_result(package.files, "", "Google API key is required. Set GEMINI_API_KEY or GOOGLE_API_KEY in the environment or secrets file.")) for package in packages]
+            return batch_api_failure_results(packages, missing_api_key_message(config))
         return None
 
-    payload = build_batch_gemini_payload(packages)
-    data = json.dumps(payload).encode("utf-8")
-    quoted_model = urllib.parse.quote(config.model, safe="")
-    url = f"{GEMINI_ENDPOINT_BASE}/{quoted_model}:generateContent"
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-            "User-Agent": USER_AGENT,
-        },
-        method="POST",
-    )
-
     try:
-        with urllib.request.urlopen(request, timeout=AI_REQUEST_TIMEOUT_SECONDS) as response:
-            raw = response.read(1024 * 1024)
-    except OSError as exc:
-        return [PackageScanResult(package.name, api_failure_result(package.files, "", f"AI request failed: {exc}")) for package in packages]
-
-    try:
-        api_response = json.loads(raw.decode("utf-8"))
-        output_text = extract_output_text(api_response)
-        parsed = json.loads(output_text)
+        parsed = request_ai(config, BATCH_SYSTEM_PROMPT, build_batch_user_prompt(packages), BATCH_AI_RESPONSE_SCHEMA)
         results = validate_batch_ai_result(parsed, packages)
         for result in results:
             result.result.debug.append("batch AI request completed")
             result.result.debug.append(f"AI findings returned={len(result.result.findings)}")
         return results
-    except (TypeError, ValueError, KeyError):
-        return [PackageScanResult(package.name, api_failure_result(package.files, "", "AI returned malformed output.")) for package in packages]
+    except OSError as exc:
+        return batch_api_failure_results(packages, f"AI request failed: {exc}")
+    except (TypeError, ValueError, KeyError, IndexError):
+        return batch_api_failure_results(packages, "AI returned malformed output.")
 
 
-def build_gemini_payload(files: list[BuildFile]) -> dict:
-    return {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": build_user_prompt(files)}]}],
-        "generationConfig": {
-            "temperature": 0,
-            "responseMimeType": "application/json",
-            "responseSchema": AI_RESPONSE_SCHEMA,
-        },
-    }
+def missing_api_key_message(config: Config) -> str:
+    names = " or ".join(provider_api_env_names(config.provider))
+    provider = "DeepSeek" if config.provider == "deepseek" else "Google"
+    return f"{provider} API key is required. Set {names} in the environment or secrets file."
 
 
-def build_batch_gemini_payload(packages: list[PackageBuild]) -> dict:
-    return {
-        "systemInstruction": {"parts": [{"text": BATCH_SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": build_batch_user_prompt(packages)}]}],
-        "generationConfig": {
-            "temperature": 0,
-            "responseMimeType": "application/json",
-            "responseSchema": BATCH_AI_RESPONSE_SCHEMA,
-        },
-    }
+def request_ai(config: Config, system_prompt: str, user_prompt: str, schema: dict) -> dict:
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+    if config.provider == "deepseek":
+        url = DEEPSEEK_ENDPOINT
+        timeout = DEEPSEEK_REQUEST_TIMEOUT_SECONDS
+        headers["Authorization"] = f"Bearer {config.api_key}"
+        payload = {
+            "model": config.model,
+            "messages": [
+                {"role": "system", "content": f"{system_prompt}\n\nJSON schema:\n{json.dumps(schema)}"},
+                {"role": "user", "content": user_prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "thinking": {"type": "disabled"},
+        }
+    else:
+        quoted_model = urllib.parse.quote(config.model, safe="")
+        url = f"{GEMINI_ENDPOINT_BASE}/{quoted_model}:generateContent"
+        timeout = AI_REQUEST_TIMEOUT_SECONDS
+        headers["x-goog-api-key"] = config.api_key
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": 0,
+                "responseMimeType": "application/json",
+                "responseSchema": schema,
+            },
+        }
+
+    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        api_response = json.loads(response.read(1024 * 1024).decode("utf-8"))
+    if not isinstance(api_response, dict):
+        raise ValueError("invalid AI response")
+
+    if config.provider == "deepseek":
+        choice = api_response["choices"][0]
+        if choice["finish_reason"] != "stop":
+            raise ValueError("incomplete DeepSeek response")
+        output_text = choice["message"]["content"]
+    else:
+        output_text = extract_output_text(api_response)
+
+    parsed = json.loads(output_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("invalid AI output")
+    return parsed
+
+
+def batch_api_failure_results(packages: list[PackageBuild], reason: str) -> list[PackageScanResult]:
+    return [
+        PackageScanResult(package.name, api_failure_result(package.files, "", reason))
+        for package in packages
+    ]
 
 
 def api_failure_result(files: list[BuildFile], cache_key: str, reason: str) -> ScanResult:
@@ -166,8 +170,14 @@ def validate_ai_result(data: dict, files: list[BuildFile], cache_key: str) -> Sc
     if verdict not in VERDICT_ORDER:
         raise ValueError("invalid verdict")
 
+    raw_findings = data.get("findings")
+    if not isinstance(raw_findings, list) or not isinstance(data.get("summary"), str):
+        raise ValueError("invalid findings or summary")
+
     findings: list[Finding] = []
-    for item in data.get("findings", []):
+    for item in raw_findings:
+        if not isinstance(item, dict):
+            raise ValueError("invalid finding")
         file_name = str(item.get("file", "PKGBUILD"))
         severity = item.get("severity", verdict)
         line = item.get("line", 1)
@@ -217,53 +227,11 @@ def validate_batch_ai_result(data: dict, packages: list[PackageBuild]) -> list[P
             raise ValueError("invalid package")
         seen.add(package_name)
         package = package_by_name[package_name]
-        results.append(PackageScanResult(package_name, validate_package_scan_item(item, package.files)))
+        results.append(PackageScanResult(package_name, validate_ai_result(item, package.files, "")))
 
     if seen != set(package_by_name):
         raise ValueError("missing package result")
     return results
-
-
-def validate_package_scan_item(data: dict, files: list[BuildFile]) -> ScanResult:
-    valid_files = {file.name for file in files}
-    fallback_file_name = files[0].name if files else "PKGBUILD"
-    verdict = data.get("verdict")
-    if verdict not in VERDICT_ORDER:
-        raise ValueError("invalid verdict")
-
-    findings: list[Finding] = []
-    for item in data.get("findings", []):
-        file_name = str(item.get("file", "PKGBUILD"))
-        severity = item.get("severity", verdict)
-        line = item.get("line", 1)
-        reason = str(item.get("reason", "")).strip()
-
-        if file_name not in valid_files:
-            file_name = fallback_file_name
-        if severity not in VERDICT_ORDER:
-            severity = verdict
-        if not isinstance(line, int) or line < 1:
-            line = 1
-        if not reason:
-            reason = "Potentially risky PKGBUILD behavior."
-
-        findings.append(
-            Finding(
-                file=file_name,
-                line=line,
-                severity=severity,
-                reason=reason,
-                text=line_text(files, file_name, line),
-            )
-        )
-
-    return ScanResult(
-        verdict=verdict,
-        findings=findings,
-        summary=str(data.get("summary", "")).strip() or verdict,
-        source="ai",
-        cache_key="",
-    )
 
 
 def line_text(files: list[BuildFile], file_name: str, line: int) -> str:

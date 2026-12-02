@@ -4,6 +4,7 @@ import sys
 
 from .config import (
     APP_NAME,
+    DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_MODEL,
     ConfigError,
     ConfigOverrides,
@@ -107,7 +108,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Gemini model name. Default: {DEFAULT_MODEL}",
+        help=f"AI model name (Google default: {DEFAULT_MODEL}, DeepSeek default: {DEFAULT_DEEPSEEK_MODEL})",
     )
     parser.add_argument("--scan-mode", choices=("full", "pkgbuild"), help="Files to scan. Default: config value.")
     parser.add_argument("--aur-helper", choices=("auto", "yay", "paru"), help="AUR helper to run. Default: config value.")

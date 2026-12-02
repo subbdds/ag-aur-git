@@ -5,7 +5,7 @@ import sys
 
 from .baseline import default_baseline_path, merge_baseline, unavailable_from_failures, unavailable_packages
 from .aur_rpc import fetch_package_info
-from .config import Config, ConfigError, ConfigPaths, DEFAULT_MODEL, resolve_api_key, write_config_file, write_secrets_file
+from .config import Config, ConfigError, ConfigPaths, default_model, resolve_api_key, write_config_file, write_secrets_file
 from .errors import AurgError
 from .packages import fetch_packages, list_foreign_packages
 
@@ -115,23 +115,20 @@ def choose_scan_mode(input_func: InputFunc) -> str:
 
 
 def choose_provider(input_func: InputFunc) -> str:
-    provider = choose(
+    return choose(
         input_func,
         "Select API provider",
         [
             ("google", "google, recommended"),
-            ("openai", "openai, not implemented yet"),
-            ("anthropic", "anthropic, not implemented yet"),
+            ("deepseek", "DeepSeek Flash"),
         ],
         "google",
     )
-    if provider != "google":
-        raise ConfigError(f"Provider not implemented yet: {provider}. Only google is supported in this version.")
-    return provider
 
 
 def ask_api_key(provider: str, input_func: InputFunc, existing_api_key: str | None = None) -> str:
-    base_prompt = "Enter Google API key" if provider == "google" else f"Enter {provider} API key"
+    provider_name = "DeepSeek" if provider == "deepseek" else "Google"
+    base_prompt = f"Enter {provider_name} API key"
     prompt = f"{base_prompt} [keep existing]: " if existing_api_key else f"{base_prompt}: "
     while True:
         try:
@@ -146,14 +143,12 @@ def ask_api_key(provider: str, input_func: InputFunc, existing_api_key: str | No
 
 
 def choose_model(provider: str, input_func: InputFunc) -> str:
-    if provider != "google":
-        raise ConfigError(f"Provider not implemented yet: {provider}. Only google is supported in this version.")
-
+    model = default_model(provider)
     try:
-        answer = input_func(f"Model [{DEFAULT_MODEL}]: ").strip()
+        answer = input_func(f"Model [{model}]: ").strip()
     except EOFError as exc:
         raise ConfigError("Setup cancelled: model input was not available") from exc
-    return answer or DEFAULT_MODEL
+    return answer or model
 
 
 def choose(input_func: InputFunc, title: str, options: list[tuple[str, str]], default: str) -> str:

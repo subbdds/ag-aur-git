@@ -6,6 +6,7 @@ from pathlib import Path
 
 APP_NAME = "aurg"
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 DEFAULT_PROVIDER = "google"
 DEFAULT_AUR_HELPER = "auto"
 DEFAULT_SCAN_MODE = "full"
@@ -13,9 +14,11 @@ DEFAULT_MAX_UPDATE_REQUESTS = 4
 PROMPT_VERSION = "aurg-prompt-v2"
 RULES_VERSION = "aurg-rules-v1"
 GEMINI_ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
 USER_AGENT = "aurg/0.1"
 AUR_REQUEST_TIMEOUT_SECONDS = 8
 AI_REQUEST_TIMEOUT_SECONDS = 10
+DEEPSEEK_REQUEST_TIMEOUT_SECONDS = 60
 MAX_AUR_FILE_BYTES = 1024 * 1024
 MAX_AUR_SNAPSHOT_BYTES = 2 * 1024 * 1024
 MAX_AUR_SCAN_FILES = 64
@@ -24,8 +27,7 @@ MAX_PKGUILD_BYTES = MAX_AUR_FILE_BYTES
 VERDICT_ORDER = {"Safe": 0, "Review": 1, "Dangerous": 2}
 VALID_AUR_HELPERS = {"auto", "yay", "paru"}
 VALID_SCAN_MODES = {"full", "pkgbuild"}
-VALID_PROVIDERS = {"google", "openai", "anthropic"}
-IMPLEMENTED_PROVIDERS = {"google"}
+VALID_PROVIDERS = {"google", "deepseek"}
 
 
 class ConfigError(ValueError):
@@ -101,12 +103,17 @@ def load_config(
 ) -> Config:
     paths = resolve_config_paths(config_path, secrets_path)
     data = read_toml_file(paths.config)
+    saved_provider = read_string(data, "provider", DEFAULT_PROVIDER)
+    provider = os.environ.get("AURG_PROVIDER", saved_provider)
+    model = read_string(data, "model", default_model(saved_provider))
+    if provider != saved_provider:
+        model = default_model(provider)
 
     config = Config(
         aur_helper=read_string(data, "aur_helper", DEFAULT_AUR_HELPER),
         scan_mode=read_string(data, "scan_mode", DEFAULT_SCAN_MODE),
-        provider=read_string(data, "provider", DEFAULT_PROVIDER),
-        model=read_string(data, "model", DEFAULT_MODEL),
+        provider=provider,
+        model=model,
         require_ai=read_bool(data, "require_ai", True),
         max_update_requests=read_int(data, "max_update_requests", DEFAULT_MAX_UPDATE_REQUESTS),
         config_path=paths.config,
@@ -158,10 +165,13 @@ def read_int(data: dict, key: str, default: int) -> int:
     return value
 
 
+def default_model(provider: str) -> str:
+    return DEFAULT_DEEPSEEK_MODEL if provider == "deepseek" else DEFAULT_MODEL
+
+
 def apply_env_overrides(config: Config) -> None:
     config.aur_helper = os.environ.get("AURG_AUR_HELPER", config.aur_helper)
     config.scan_mode = os.environ.get("AURG_SCAN_MODE", config.scan_mode)
-    config.provider = os.environ.get("AURG_PROVIDER", config.provider)
     config.model = os.environ.get("AURG_MODEL", config.model)
     require_ai = os.environ.get("AURG_REQUIRE_AI")
     if require_ai is not None:
@@ -203,8 +213,6 @@ def validate_config(config: Config) -> None:
         raise ConfigError(f"Invalid scan_mode: {config.scan_mode}. Expected one of: {', '.join(sorted(VALID_SCAN_MODES))}")
     if config.provider not in VALID_PROVIDERS:
         raise ConfigError(f"Invalid provider: {config.provider}. Expected one of: {', '.join(sorted(VALID_PROVIDERS))}")
-    if config.provider not in IMPLEMENTED_PROVIDERS:
-        raise ConfigError(f"Provider not implemented yet: {config.provider}. Only google is supported in this version.")
     if not config.model:
         raise ConfigError("Invalid model: expected a non-empty model name")
     if config.max_update_requests < 1:
@@ -229,10 +237,8 @@ def resolve_api_key(provider: str, secrets_path: Path) -> str | None:
 def provider_api_env_names(provider: str) -> tuple[str, ...]:
     if provider == "google":
         return ("GEMINI_API_KEY", "GOOGLE_API_KEY")
-    if provider == "openai":
-        return ("OPENAI_API_KEY",)
-    if provider == "anthropic":
-        return ("ANTHROPIC_API_KEY",)
+    if provider == "deepseek":
+        return ("DEEPSEEK_API_KEY",)
     return ()
 
 
@@ -293,11 +299,17 @@ def write_secrets_file(path: Path, provider: str, api_key: str) -> None:
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        kept_lines = [
+            line for line in lines
+            if line.partition("=")[0].strip().removeprefix("export ").strip() not in names
+        ]
+        kept_lines.append(f"{names[0]}={quote_env_value(api_key)}")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as secrets_file:
-            secrets_file.write(f"{names[0]}={quote_env_value(api_key)}\n")
+            secrets_file.write("\n".join(kept_lines) + "\n")
         os.chmod(path, 0o600)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise ConfigError(f"Could not write secrets file {path}: {exc}") from exc
 
 
