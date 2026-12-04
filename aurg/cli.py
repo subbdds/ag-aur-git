@@ -67,12 +67,12 @@ def main() -> int:
 
     if args.command == "scan":
         result = scan_local_pkgbuild(Path(args.path), config, args.no_ai)
-        print_result(result, args.full_output)
+        print_result(result, args.full_output, target=args.path)
         return exit_code_for_verdict(result.verdict)
 
     if args.command == "scanfake":
         result = scan_fake_pkgbuild(Path(args.path), config, args.no_ai)
-        print_result(result, args.full_output)
+        print_result(result, args.full_output, target=args.path)
         return exit_code_for_verdict(result.verdict)
 
     if args.command == "rescan":

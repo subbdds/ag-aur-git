@@ -1,49 +1,57 @@
+import os
+import shutil
+import sys
+import textwrap
+
 from .models import PackageScanResult, ScanResult
 
 
-def print_result(result: ScanResult, full_output: bool = False) -> None:
-    if result.verdict == "Safe":
-        print(f"SAFE: scan passed ({result.source})")
-    else:
-        print(f"{result.verdict} ({result.source})")
+VERDICT_COLORS = {"Safe": "32", "Review": "33", "Dangerous": "31"}
 
+
+def verdict_label(verdict: str) -> str:
+    label = f"[{verdict.upper()}]"
+    color = VERDICT_COLORS.get(verdict)
+    if color and sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
+        return f"\033[1;{color}m{label}\033[0m"
+    return label
+
+
+def print_result(result: ScanResult, full_output: bool = False, *, target: str = "Scan") -> None:
+    width = max(24, min(96, shutil.get_terminal_size().columns))
+    print()
+    print(f"== {target}  {verdict_label(result.verdict)}  ({result.source})")
     if result.summary:
-        print(result.summary)
+        print_wrapped(result.summary, width, "  ")
 
+    findings_by_file = {}
     for finding in result.findings:
+        findings_by_file.setdefault(finding.file, []).append(finding)
+
+    for filename, findings in findings_by_file.items():
         print()
-        print(f"{finding.severity.upper()}: {finding.file}:{finding.line}")
-        if finding.text:
-            print(finding.text)
-        print(finding.reason)
+        print(f"  {filename}")
+        for finding in sorted(findings, key=lambda item: item.line):
+            print(f"    {verdict_label(finding.severity)} line {finding.line}")
+            if finding.text:
+                print(textwrap.indent(finding.text, "      | "))
+            print_wrapped(finding.reason, width, "      ")
 
     if full_output:
         print()
-        print("Full output:")
-        print(f"  verdict: {result.verdict}")
-        print(f"  source: {result.source}")
-        print(f"  summary: {result.summary or '(none)'}")
-        print(f"  cache_key: {result.cache_key or '(none)'}")
-        print(f"  findings: {len(result.findings)}")
-        if result.findings:
-            for index, finding in enumerate(result.findings, start=1):
-                print(f"  finding {index}: {finding.severity} {finding.file}:{finding.line} - {finding.reason}")
-        else:
-            print("  findings_detail: none")
-        if result.debug:
-            print("  debug:")
-            for item in result.debug:
-                print(f"    - {item}")
-        else:
-            print("  debug: none")
+        print("  Debug")
+        print(f"    Cache key: {result.cache_key or '(none)'}")
+        print(f"    Findings: {len(result.findings)}")
+        for item in result.debug:
+            print_wrapped(item, width, "    - ", "      ")
 
-    print()
-    print(f"Final verdict: {result.verdict}")
+
+def print_wrapped(text: str, width: int, indent: str, next_indent: str | None = None) -> None:
+    print(textwrap.fill(text, width, initial_indent=indent, subsequent_indent=next_indent or indent))
 
 
 def print_package_result(result: PackageScanResult, full_output: bool = False) -> None:
-    print(f"Package: {result.package}")
-    print_result(result.result, full_output)
+    print_result(result.result, full_output, target=result.package)
 
 
 def confirm_continue() -> bool:

@@ -8,8 +8,8 @@ from .baseline import baseline_package_metadata, compare_to_baseline, merge_base
 from .config import Config
 from .errors import AurgError
 from .fetch import fetch_build_files
-from .models import BuildFile
-from .output import confirm_continue, confirm_update_continue, print_package_result, print_result
+from .models import BuildFile, PackageScanResult
+from .output import confirm_continue, confirm_update_continue, print_package_result
 from .packages import fetch_packages, list_foreign_packages, unique_preserving_order
 from .scanner import scan_files, scan_package_groups
 from .setup import print_failure_summary
@@ -126,15 +126,17 @@ def scan_packages(packages: list[str], config: Config, no_ai: bool = False, forc
             return False
 
         result = scan_files(files, config, no_ai)
-        print_result(result, full_output)
+        print_package_result(PackageScanResult(package, result), full_output)
 
         if result.verdict == "Dangerous" and not force_dangerous:
-            print(f"Installation blocked: {package}")
+            print(f"\nInstallation blocked: {package}")
             return False
 
-        if result.verdict == "Review" and not confirm_continue():
-            print("Installation cancelled.")
-            return False
+        if result.verdict == "Review":
+            print()
+            if not confirm_continue():
+                print("Installation cancelled.")
+                return False
 
     return True
 
@@ -212,12 +214,15 @@ def scan_full_system_update(config: Config, no_ai: bool = False, force_dangerous
         print_package_result(result, full_output)
 
     dangerous = [result for result in results if result.result.verdict == "Dangerous"]
+    reviews = [result for result in results if result.result.verdict == "Review"]
+    safe_count = len(results) - len(dangerous) - len(reviews)
+    print(f"\nAUR scan results: {safe_count} safe, {len(reviews)} review, {len(dangerous)} dangerous.")
+
     if dangerous and not force_dangerous:
         names = ", ".join(result.package for result in dangerous)
         print(f"Installation blocked: Dangerous update package(s): {names}")
         return None
 
-    reviews = [result for result in results if result.result.verdict == "Review"]
     if reviews and not confirm_update_continue(len(reviews)):
         print("Installation cancelled.")
         return None
