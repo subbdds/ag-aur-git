@@ -3,7 +3,7 @@ pkgver=0.1.0.r0.gc4d4d64
 pkgrel=1
 pkgdesc='A yay/paru wrapper that scans AUR build files before installation'
 arch=('any')
-url='https://github.com/subbdds/aurguard'
+url='https://github.com/subbdds/ag-aur-git'
 depends=('python' 'pacman')
 makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 optdepends=(
@@ -12,7 +12,7 @@ optdepends=(
 )
 provides=('aurguard')
 conflicts=('aurguard')
-source=('aurguard-src::git+https://github.com/subbdds/aurguard.git')
+source=('aurguard-src::git+https://github.com/subbdds/ag-aur-git.git')
 sha256sums=('SKIP')
 
 pkgver() {
